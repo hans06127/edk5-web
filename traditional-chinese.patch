@@ -1,0 +1,1193 @@
+diff --git a/crates/ekd5-cli/src/main.rs b/crates/ekd5-cli/src/main.rs
+index f362cd1..3c70f02 100644
+--- a/crates/ekd5-cli/src/main.rs
++++ b/crates/ekd5-cli/src/main.rs
+@@ -42,43 +42,71 @@ const TUTOR: &[(&str, &[(u32, u16)])] = &[
+     ("bye", &[(0x496c90, 0x9d)]),
+ ];
+ 
+-/// 지형 이름: 파일 위치 0x94120 부터 4바이트 정렬된 C 문자열 30개 (평지·초원·숲 …)
++/// Validate a NUL-terminated Big5 name before using an EXE table.
++fn valid_big5_name(bytes: &[u8]) -> Option<String> {
++    let end = bytes.iter().position(|&b| b == 0)?;
++    if end == 0 || end > 32 {
++        return None;
++    }
++    let (name, _, had_errors) = encoding_rs::BIG5.decode(&bytes[..end]);
++    if had_errors
++        || !name.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
++        || name.chars().any(char::is_control)
++    {
++        return None;
++    }
++    Some(name.into_owned())
++}
++
++/// Terrain names are 30 aligned Big5 strings; the Big5 edition uses file offset 0x88dcc.
+ fn terrain_names(exe: &[u8]) -> String {
+-    let mut o = 0x94120;
+-    let mut out = Vec::new();
+-    while out.len() < 30 && o < exe.len() {
+-        let e = exe[o..].iter().position(|&b| b == 0).unwrap_or(0);
+-        if e > 0 {
+-            out.push(encoding_rs::EUC_KR.decode(&exe[o..o + e]).0.to_string());
++    for start in [0x88dcc, 0x94120] {
++        let mut rows = Vec::with_capacity(30);
++        let mut pos = start;
++        for _ in 0..30 {
++            let Some(tail) = exe.get(pos..) else { break };
++            let Some(end) = tail.iter().position(|&b| b == 0) else { break };
++            let Some(name) = valid_big5_name(tail) else { break };
++            rows.push(name);
++            pos = (pos + end + 4) & !3;
++        }
++        if rows.len() == 30 {
++            return rows.join("\n");
+         }
+-        o = (o + e + 1 + 3) & !3;
+     }
+-    out.join("\n")
++    String::new()
+ }
+ 
+-/// 직업 이름 (원작 표 0x496200: u32 주소 × 53)
++/// Job names are a table of 53 PE virtual pointers; the Big5 edition uses VA 0x489e98.
+ fn job_names(exe: &[u8]) -> String {
+-    let u16at = |o: usize| u16::from_le_bytes([exe[o], exe[o + 1]]) as usize;
+-    let u32at = |o: usize| u32::from_le_bytes([exe[o], exe[o + 1], exe[o + 2], exe[o + 3]]) as usize;
+-    let pe = u32at(0x3c);
+-    let (n, opt) = (u16at(pe + 6), u16at(pe + 20));
+-    let base = u32at(pe + 52);
+-    let secs: Vec<(usize, usize, usize)> = (0..n).map(|i| {
++    let u16at = |o: usize| exe.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
++    let u32at = |o: usize| exe.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
++    let Some(pe) = u32at(0x3c) else { return String::new() };
++    let (Some(n), Some(opt), Some(base)) = (u16at(pe + 6), u16at(pe + 20), u32at(pe + 52)) else { return String::new() };
++    let mut secs = Vec::new();
++    for i in 0..n {
+         let o = pe + 24 + opt + i * 40;
+-        (u32at(o + 12) + base, u32at(o + 8).max(u32at(o + 16)), u32at(o + 20))
+-    }).collect();
+-    let off = |va: usize| secs.iter().find(|&&(v, sz, _)| va >= v && va < v + sz).map(|&(v, _, ro)| ro + va - v);
+-    let Some(t) = off(0x496200) else { return String::new() };
+-    (0..53).map(|k| {
+-        let p = u32at(t + k * 4);
+-        off(p).map(|o| {
+-            let e = exe[o..].iter().position(|&b| b == 0).unwrap_or(0);
+-            encoding_rs::EUC_KR.decode(&exe[o..o + e]).0.to_string()
+-        }).unwrap_or_default()
+-    }).collect::<Vec<_>>().join("\n")
++        let (Some(va), Some(vsize), Some(raw_size), Some(raw)) = (u32at(o + 12), u32at(o + 8), u32at(o + 16), u32at(o + 20)) else { return String::new() };
++        secs.push((va + base, vsize.max(raw_size), raw));
++    }
++    let off = |va: usize| secs.iter().find(|&&(v, sz, _)| va >= v && va < v + sz).map(|&(v, _, raw)| raw + va - v);
++    for table_va in [0x489e98, 0x496200] {
++        let Some(table) = off(table_va) else { continue };
++        let mut rows = Vec::with_capacity(53);
++        for k in 0..53 {
++            let Some(name) = u32at(table + k * 4)
++                .and_then(off)
++                .and_then(|o| exe.get(o..))
++                .and_then(valid_big5_name) else { break };
++            rows.push(name);
++        }
++        if rows.len() == 53 {
++            return rows.join("\n");
++        }
++    }
++    String::new()
+ }
+-
+-/// PE 가상 주소의 C 문자열 (EUC-KR → UTF-8, 줄바꿈은 \n 두 글자)
++/// PE virtual-address strings (Big5 to UTF-8; newlines escaped as literal \n).
+ fn tutor_text(exe: &[u8]) -> String {
+     let u16at = |o: usize| u16::from_le_bytes([exe[o], exe[o + 1]]) as usize;
+     let u32at = |o: usize| u32::from_le_bytes([exe[o], exe[o + 1], exe[o + 2], exe[o + 3]]) as usize;
+@@ -95,7 +123,7 @@ fn tutor_text(exe: &[u8]) -> String {
+         for &(va, who) in *list {
+             let Some(o) = off(va as usize) else { continue };
+             let e = exe[o..].iter().position(|&b| b == 0).unwrap_or(0);
+-            let (t, _, _) = encoding_rs::EUC_KR.decode(&exe[o..o + e]);
++            let (t, _, _) = encoding_rs::BIG5.decode(&exe[o..o + e]);
+             out.push_str(&format!("{key}|{who}|{}\n", t.replace('\n', "\\n")));
+         }
+     }
+@@ -193,10 +221,10 @@ fn extract(src: &Path, dst: &Path) {
+     if let Ok(exe) = fs::read(src.join("EKD5.EXE")) {
+         fs::write(dst.join("TUTOR.TXT"), tutor_text(&exe)).unwrap();
+         names.push("TUTOR.TXT".into());
+-        // 직업 이름 표 (원작 0x496200 의 문자열 주소 53개) → JOBS.TXT
++        // 53 job names from the source edition's PE pointer table → JOBS.TXT
+         fs::write(dst.join("JOBS.TXT"), job_names(&exe)).unwrap();
+         names.push("JOBS.TXT".into());
+-        // 지형 이름 30개 (원작 0x494120 부터 이어진 문자열, 4바이트 정렬) → TERRAIN.TXT
++        // 30 aligned terrain names from the source edition → TERRAIN.TXT
+         fs::write(dst.join("TERRAIN.TXT"), terrain_names(&exe)).unwrap();
+         names.push("TERRAIN.TXT".into());
+     }
+@@ -608,3 +636,4 @@ fn write_png(path: &Path, w: usize, h: usize, rgba: &[u8]) {
+     enc.set_depth(png::BitDepth::Eight);
+     enc.write_header().unwrap().write_image_data(rgba).unwrap();
+ }
++
+diff --git a/crates/ekd5/src/engine/battle.rs b/crates/ekd5/src/engine/battle.rs
+index 324129b..b3e50cf 100644
+--- a/crates/ekd5/src/engine/battle.rs
++++ b/crates/ekd5/src/engine/battle.rs
+@@ -6018,7 +6018,7 @@ impl Battle {
+         // 피해·회복 창
+         // 레벨업 알림 창 (원작 FUN_00431a4d: 가운데, 폭 = 글자 수에 맞춘 32 단위, 높이 48, 글자 0xAC)
+         if let Some(m) = self.lvup.as_ref().filter(|l| l.t >= 27).and_then(|l| l.msgs.front()) {
+-            let n = encoding_rs::EUC_KR.encode(m).0.len();
++            let n = encoding_rs::BIG5.encode(m).0.len();
+             let chars = n.div_ceil(2);
+             let (units, pad) = if chars % 2 == 0 { ((chars / 2 + 1).max(2), 16) } else { ((chars / 2 + 2).max(2), 24) };
+             let x = 320 - units as i32 * 16;
+@@ -6040,7 +6040,7 @@ impl Battle {
+                     scr.blit(&ic, 320 - 0x70, 240 - 0x20, Some(0));
+                 }
+                 let col = |n: i32| wx + n * 8;
+-                let bytes = |s: &str| encoding_rs::EUC_KR.encode(s).0.len() as i32;
++                let bytes = |s: &str| encoding_rs::BIG5.encode(s).0.len() as i32;
+                 let name = crate::officer::item_name(&self.items, g.id);
+                 draw_text(scr, f, col(9), 240 - 0x24, &name, story::TEXT);
+                 draw_text(scr, f, col(11 + bytes(&name)), 240 - 0x24, &format!("Lv {}", g.lv), story::TEXT);
+diff --git a/crates/ekd5/src/engine/duel.rs b/crates/ekd5/src/engine/duel.rs
+index a2f4984..082f3aa 100644
+--- a/crates/ekd5/src/engine/duel.rs
++++ b/crates/ekd5/src/engine/duel.rs
+@@ -986,7 +986,7 @@ impl Duel {
+                 continue;
+             }
+             let m = &self.f[s].big_name;
+-            let n = encoding_rs::EUC_KR.encode(&self.f[s].name).0.len() as i32;
++            let n = encoding_rs::BIG5.encode(&self.f[s].name).0.len() as i32;
+             let (fx, fy) = FACE[s];
+             let x = if s == 0 { fx + 96 } else { fx - n * 32 - 32 };
+             let y = fy + 8 + (64 - m.h) / 2;
+@@ -1003,7 +1003,7 @@ impl Duel {
+             for s in 0..2 {
+                 let (fx, fy) = FACE[s];
+                 let name = &self.f[s].name;
+-                let n = encoding_rs::EUC_KR.encode(name).0.len() as i32;
++                let n = encoding_rs::BIG5.encode(name).0.len() as i32;
+                 let x = (((wx + fx + 32) >> 3) - (n >> 1)) * 8;
+                 let y = wy + if s == 0 { fy + 0x58 } else { fy - 0x18 };
+                 let edge = match self.f[s].side {
+@@ -1056,7 +1056,7 @@ pub fn fallback_mask(f: &Font, text: &str, h: i32) -> Mask {
+     let mut scr = Screen::default();
+     scr.clear(0);
+     draw_text(&mut scr, f, 0, 0, text, 1);
+-    let n = encoding_rs::EUC_KR.encode(text).0.len() as i32;
++    let n = encoding_rs::BIG5.encode(text).0.len() as i32;
+     let (w0, h0) = ((n * 8).clamp(1, 640), 16);
+     let h_out = h.max(16);
+     let w_out = (w0 * h_out / h0).max(1);
+diff --git a/crates/ekd5/src/engine/equip.rs b/crates/ekd5/src/engine/equip.rs
+index 5154c55..cb4e9c1 100644
+--- a/crates/ekd5/src/engine/equip.rs
++++ b/crates/ekd5/src/engine/equip.rs
+@@ -106,7 +106,7 @@ const QTY_UP: (i32, i32, i32, i32) = (CONFIRM.0 + 198, CONFIRM.1 + 62, 32, 26);
+ 
+ /// 글 너비 (영숫자 8, 한글 16)
+ fn text_w(s: &str) -> i32 {
+-    s.chars().map(|c| if c.is_ascii() { 8 } else { 16 }).sum()
++    crate::locale::display(s).chars().map(|c| if c.is_ascii() { 8 } else { 16 }).sum()
+ }
+ 
+ fn inside((mx, my): (i32, i32), (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+@@ -1112,7 +1112,7 @@ impl<A: Assets> Engine<A> {
+         let icon = self.icons.item_big(&items, id, &pal);
+         let desc = self.imsg.as_ref().and_then(|m| m.get(id as usize * 216..id as usize * 216 + 216)).map(|r| {
+             let e = r.iter().position(|&b| b == 0).unwrap_or(r.len());
+-            encoding_rs::EUC_KR.decode(&r[..e]).0.to_string()
++            encoding_rs::BIG5.decode(&r[..e]).0.to_string()
+         });
+         render_info(&mut self.screen, f, &items, &jobs, id, lv, exp, icon.as_deref(), desc.as_deref().unwrap_or(""), cols);
+     }
+diff --git a/crates/ekd5/src/engine/info.rs b/crates/ekd5/src/engine/info.rs
+index dcacd62..b4eaaaf 100644
+--- a/crates/ekd5/src/engine/info.rs
++++ b/crates/ekd5/src/engine/info.rs
+@@ -66,7 +66,7 @@ fn inside((x, y): (i32, i32), (rx, ry, rw, rh): (i32, i32, i32, i32)) -> bool {
+ 
+ /// 글 너비 (영숫자 8, 한글 16)
+ fn text_w(s: &str) -> i32 {
+-    s.chars().map(|c| if c.is_ascii() { 8 } else { 16 }).sum()
++    crate::locale::display(s).chars().map(|c| if c.is_ascii() { 8 } else { 16 }).sum()
+ }
+ 
+ /// 너비에 맞춰 줄 나누기 ("\n" 은 줄바꿈)
+@@ -171,7 +171,7 @@ impl<A: Assets> Engine<A> {
+             .and_then(|m| m.get(k * 216..k * 216 + 216))
+             .map(|r| {
+                 let e = r.iter().position(|&b| b == 0).unwrap_or(r.len());
+-                encoding_rs::EUC_KR.decode(&r[..e]).0.to_string()
++                encoding_rs::BIG5.decode(&r[..e]).0.to_string()
+             })
+             .unwrap_or_default()
+     }
+diff --git a/crates/ekd5/src/engine/mod.rs b/crates/ekd5/src/engine/mod.rs
+index 2e087ec..4937940 100644
+--- a/crates/ekd5/src/engine/mod.rs
++++ b/crates/ekd5/src/engine/mod.rs
+@@ -439,7 +439,7 @@ impl<A: Assets> Engine<A> {
+                         .filter(|r| r.len() == 32)
+                         .map(|r| {
+                             let e = r[..13].iter().position(|&b| b == 0).unwrap_or(13);
+-                            let (name, _, _) = encoding_rs::EUC_KR.decode(&r[..e]);
++                            let (name, _, _) = encoding_rs::BIG5.decode(&r[..e]);
+                             Person {
+                                 name: name.to_string(),
+                                 face: u16::from_le_bytes([r[13], r[14]]),
+@@ -454,17 +454,27 @@ impl<A: Assets> Engine<A> {
+             }
+         }
+         if !self.icons_loaded {
++            // The Korean EXE offsets can yield empty or corrupt tables for this Big5 edition.
++            // Keep IDs visible without assigning unverified names from another edition.
++            let names_or_ids = |d: &[u8], expected: usize, prefix: &str| {
++                let rows: Vec<String> = String::from_utf8_lossy(d).lines().map(str::to_owned).collect();
++                if rows.len() == expected && rows.iter().all(|s| !s.trim().is_empty() && !s.chars().any(|c| c.is_control() || c == '�')) {
++                    rows
++                } else {
++                    (0..expected).map(|i| format!("{prefix} {i}")).collect()
++                }
++            };
+             match (self.assets.get("ICONS.BIN"), self.assets.get("JOBS.TXT"), self.assets.get("TERRAIN.TXT")) {
+                 (Asset::Pending, _, _) | (_, Asset::Pending, _) | (_, _, Asset::Pending) => return false,
+                 (i, j, tn) => {
+                     if let Asset::Ready(d) = tn {
+-                        self.terrain_names = Rc::new(String::from_utf8_lossy(&d).lines().map(|l| l.to_string()).collect());
++                        self.terrain_names = Rc::new(names_or_ids(&d, 30, "地形"));
+                     }
+                     if let Asset::Ready(d) = i {
+                         self.icons = Rc::new(icons::Icons::parse(&d));
+                     }
+                     if let Asset::Ready(d) = j {
+-                        self.job_names = Rc::new(String::from_utf8_lossy(&d).lines().map(|l| l.to_string()).collect());
++                        self.job_names = Rc::new(names_or_ids(&d, 53, "兵種"));
+                     }
+                 }
+             }
+@@ -1674,7 +1684,7 @@ impl<A: Assets> Engine<A> {
+             0x1D => self.wait = Wait::Fade(0),
+             0x16 | 0x19 => {
+                 // 해설 창 (원작 FUN_0042fa65(글, 0xffff): 가운데 352×144). 19 = 전투 승패 조건
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[0].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[0].bytes());
+                 if op == 0x19 {
+                     if let Scene::Battle(b) = &mut self.scene {
+                         b.victory_text = t.to_string();
+@@ -1688,7 +1698,7 @@ impl<A: Assets> Engine<A> {
+             }
+             0x2C => {
+                 // 지도 자막 (글, 이어쓰기, 키 대기, 대기 후 지우기)
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[0].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[0].bytes());
+                 if let Scene::Story(st) = &mut self.scene {
+                     if a(1) == 0 {
+                         st.caption.clear();
+@@ -1734,7 +1744,7 @@ impl<A: Assets> Engine<A> {
+                 }
+             }
+             0x17 | 0x18 => {
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[0].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[0].bytes());
+                 if let Scene::Story(st) = &mut self.scene {
+                     if op == 0x17 { st.place_name = t.to_string() } else { st.chapter_name = t.to_string() }
+                     st.title_timer = 90;
+@@ -1742,7 +1752,7 @@ impl<A: Assets> Engine<A> {
+             }
+             0x67 => {
+                 // 장 제목 카드 (원작 FUN_00415f3c → FUN_0040bd20): 0 서장, 1~3 제n장, 4 종장 → 제목. 검은 화면 큰 글자
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[1].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[1].bytes());
+                 let label = ["서장", "제1장", "제2장", "제3장", "종장"].get(a(0) as usize).copied();
+                 if let Some(label) = label {
+                     let (m1, m2) = match (self.text_mask(label, 64), self.text_mask(&t, 64)) {
+@@ -1869,7 +1879,7 @@ impl<A: Assets> Engine<A> {
+                 }
+             }
+             0x1A => {
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[0].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[0].bytes());
+                 let clean = t.lines().map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                 if let Some(b) = self.battle() {
+                     b.objective = clean.clone();
+@@ -1928,7 +1938,7 @@ impl<A: Assets> Engine<A> {
+             }
+             0x15 => {
+                 // 부대 말 (원작 FUN_0045b757): 인물 a, 없으면 b 가 말함. 둘 다 없으면 해설
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[2].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[2].bytes());
+                 let lines: Vec<String> = t.split('\n').filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+                 let on_map = |e: &Self, p: i32| -> bool {
+                     matches!(&e.scene, Scene::Battle(b) if b.unit_of(p as usize).is_some_and(|u| b.units[u].visible && b.units[u].hp > 0))
+@@ -2027,7 +2037,7 @@ impl<A: Assets> Engine<A> {
+             }
+             0x69 => {
+                 // 시간 경과 자막 ("잠시 후…….", 원작 FUN_00415e04 → FUN_00431c4c(2): 글을 띄우고 누를 때까지 기다린 뒤 지움)
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[0].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[0].bytes());
+                 if let Scene::Story(st) = &mut self.scene {
+                     st.card = Some(t.to_string());
+                     st.card_key = true;
+@@ -2304,7 +2314,7 @@ impl<A: Assets> Engine<A> {
+             0x60 | 0x63 => {
+                 // 등장+대사 (쪽, 글, 동작) / 대사 (쪽, 글, 기다림)
+                 let side = (a(0) as usize).min(1);
+-                let (t, _, _) = encoding_rs::EUC_KR.decode(args[1].bytes());
++                let (t, _, _) = encoding_rs::BIG5.decode(args[1].bytes());
+                 let lines: Vec<String> = t.split('\n').map(|l| l.to_string()).filter(|l| !l.is_empty()).collect();
+                 if let Some(d) = self.battle().and_then(|b| b.duel.as_mut()) {
+                     if op == 0x60 {
+@@ -3533,7 +3543,7 @@ impl<A: Assets> Engine<A> {
+     }
+ 
+     fn start_choice(&mut self, args: &[Arg]) {
+-        let (s, _, _) = encoding_rs::EUC_KR.decode(args[0].bytes());
++        let (s, _, _) = encoding_rs::BIG5.decode(args[0].bytes());
+         if let Some(st) = self.ui() {
+             st.choices = s.split('\n').filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+             st.choice_sel = 0;
+@@ -3587,7 +3597,7 @@ impl<A: Assets> Engine<A> {
+         let m = self.imsg.as_ref()?;
+         let r = m.get((650 + pid) * 216..(651 + pid) * 216)?;
+         let e = r.iter().position(|&b| b == 0).unwrap_or(r.len());
+-        let t = encoding_rs::EUC_KR.decode(&r[..e]).0.to_string();
++        let t = encoding_rs::BIG5.decode(&r[..e]).0.to_string();
+         let lines: Vec<String> = t.split("\\n").filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+         if lines.is_empty() {
+             return None;
+@@ -3606,7 +3616,7 @@ impl<A: Assets> Engine<A> {
+         let m = self.imsg.as_ref()?;
+         let r = m.get(k * 216..(k + 1) * 216)?;
+         let e = r.iter().position(|&b| b == 0).unwrap_or(r.len());
+-        let t = encoding_rs::EUC_KR.decode(&r[..e]).0.to_string();
++        let t = encoding_rs::BIG5.decode(&r[..e]).0.to_string();
+         let lines: Vec<String> = t.split("\\n").filter(|l| !l.is_empty()).map(|l| l.trim_end().to_string()).collect();
+         let name = self.persons.get(pid).map(|p| p.name.clone()).unwrap_or_default();
+         Some(vec![story::Page { person: Some(pid), face: Some(self.face_of(pid)), name, lines }])
+@@ -3614,7 +3624,7 @@ impl<A: Assets> Engine<A> {
+ 
+     /// 대사 "&이름\n글…&이름\n글…" → 쪽들 (원작 FUN_00415a60: '&' 마다 한 창)
+     fn parse_dialog(&self, text: &[u8]) -> Vec<story::Page> {
+-        let (s, _, _) = encoding_rs::EUC_KR.decode(text);
++        let (s, _, _) = encoding_rs::BIG5.decode(text);
+         let mut pages = Vec::new();
+         for seg in s.split('&').filter(|x| !x.is_empty()) {
+             let mut lines = seg.split('\n');
+@@ -3842,6 +3852,8 @@ impl<A: Assets> Engine<A> {
+     /// 큰 글자 모양 (웹이 원작 굴림체 굵게로 그려 줌 "@txt/높이/글", 없으면 비트맵 글꼴)
+     /// 긴 장 제목·전투 이름이 640폭 화면 좌우에서 잘리지 않도록 글자 길이에 맞춰 높이를 자동 축소 (최대 폭 528px)
+     fn text_mask(&mut self, text: &str, h: i32) -> Result<duel::Mask, Pending> {
++        let localized = crate::locale::display(text);
++        let text = localized.as_ref();
+         let units: i32 = text.chars().map(|c| if (c as u32) < 0x80 { 1 } else { 2 }).sum::<i32>().max(1);
+         let h = h.min((1056 / units).max(24)) & !1;
+         let fb = |e: &Self| e.font.as_ref().map(|f| duel::fallback_mask(f, text, h)).unwrap_or_default();
+diff --git a/crates/ekd5/src/engine/reward.rs b/crates/ekd5/src/engine/reward.rs
+index 8fa77b3..1c095dd 100644
+--- a/crates/ekd5/src/engine/reward.rs
++++ b/crates/ekd5/src/engine/reward.rs
+@@ -48,7 +48,7 @@ struct Walk<'a> {
+ 
+ impl Walk<'_> {
+     fn set_choices(&mut self, args: &[Arg]) {
+-        let (t, _, _) = encoding_rs::EUC_KR.decode(args.first().map_or(&[][..], |a| a.bytes()));
++        let (t, _, _) = encoding_rs::BIG5.decode(args.first().map_or(&[][..], |a| a.bytes()));
+         self.choices = t.split('\n').map(|s| s.trim().trim_end_matches('.').to_string()).filter(|s| !s.is_empty()).collect();
+     }
+ 
+diff --git a/crates/ekd5/src/engine/story.rs b/crates/ekd5/src/engine/story.rs
+index 3c37944..1c768d5 100644
+--- a/crates/ekd5/src/engine/story.rs
++++ b/crates/ekd5/src/engine/story.rs
+@@ -414,8 +414,7 @@ impl Story {
+             }
+             if let Some(c) = &self.card {
+                 // 원작 FUN_00431a4d: 가운데 (이야기 y 160), 폭 = 글자 수에 맞춘 32 단위, 높이 48, 글자 0xAC
+-                let n = encoding_rs::EUC_KR.encode(c).0.len();
+-                let chars = n.div_ceil(2);
++                let chars = c.chars().count();
+                 let (units, pad) = if chars % 2 == 0 { ((chars / 2 + 1).max(2), 16) } else { ((chars / 2 + 2).max(2), 24) };
+                 let x = 320 - units as i32 * 16;
+                 frame_box(scr, x, 160, units as i32 * 32, 48);
+@@ -575,7 +574,8 @@ pub const NAME: u8 = 62;
+ /// 글자 그리기 (EUC-KR). col = 팔레트 번호 (창 글자색이 아니면 그림자)
+ /// k 배 크게 쓴 글 (테두리 col_edge)
+ pub fn draw_text_big(scr: &mut Screen, f: &Font, x: i32, y: i32, s: &str, k: i32, col: u8, col_edge: u8) {
+-    let (b, _, _) = encoding_rs::EUC_KR.encode(s);
++    let localized = crate::locale::display(s);
++    let (b, _, _) = encoding_rs::BIG5.encode(&localized);
+     for (dx, dy, c) in [(-2, 0, col_edge), (2, 0, col_edge), (0, -2, col_edge), (0, 2, col_edge), (0, 0, col)] {
+         let mut cx = x;
+         for code in font::codes(&b) {
+@@ -605,7 +605,7 @@ fn char_width(c: char) -> i32 {
+ 
+ /// 글자 폭 (영숫자 8, 전각·한글 16)
+ pub fn text_width(s: &str) -> i32 {
+-    s.chars().map(char_width).sum()
++    crate::locale::display(s).chars().map(char_width).sum()
+ }
+ 
+ fn is_closing_punct(c: char) -> bool {
+@@ -740,8 +740,9 @@ pub fn wrap_dialog_pages(pages: Vec<Page>, narration: bool) -> Vec<Page> {
+ }
+ 
+ fn draw_text_fx(scr: &mut Screen, f: &Font, x: i32, y: i32, s: &str, col: u8, fx: Option<(u8, u8)>) {
++    let text = crate::locale::display(s);
+     let mut cx = x;
+-    for raw in s.chars() {
++    for raw in text.chars() {
+         let ch = match raw {
+             '−' => '-',
+             '\n' | '\r' | '\t' => ' ',
+@@ -755,7 +756,7 @@ fn draw_text_fx(scr: &mut Screen, f: &Font, x: i32, y: i32, s: &str, col: u8, fx
+             Some(ch as u16)
+         } else {
+             let mut buf = [0u8; 4];
+-            let (b, _, had_err) = encoding_rs::EUC_KR.encode(ch.encode_utf8(&mut buf));
++            let (b, _, had_err) = encoding_rs::BIG5.encode(ch.encode_utf8(&mut buf));
+             if !had_err && b.len() == 2 {
+                 Some(((b[0] as u16) << 8) | b[1] as u16)
+             } else {
+@@ -763,7 +764,14 @@ fn draw_text_fx(scr: &mut Screen, f: &Font, x: i32, y: i32, s: &str, col: u8, fx
+             }
+         };
+         let Some((w, rows)) = code.and_then(|c| f.glyph(c)) else {
+-            cx += if ch.is_ascii() { 8 } else { 16 };
++            let w = if ch.is_ascii() { 8 } else { 16 };
++            if scr.hires {
++                // No original bitmap font: keep the character in the canvas text stream.
++                // A marker pixel preserves the existing occlusion check in Screen::take_text.
++                let id = scr.text_begin(cx, y, w, ch, col, fx);
++                scr.text_px(id, cx, y, col);
++            }
++            cx += w;
+             continue;
+         };
+         let id = scr.text_begin(cx, y, w, ch, col, fx);
+diff --git a/crates/ekd5/src/lib.rs b/crates/ekd5/src/lib.rs
+index 4975d2f..fcde0c4 100644
+--- a/crates/ekd5/src/lib.rs
++++ b/crates/ekd5/src/lib.rs
+@@ -4,6 +4,7 @@ pub mod font;
+ pub mod officer;
+ pub mod engine;
+ pub mod ls12;
++pub mod locale;
+ pub mod palette;
+ pub mod strategy;
+ pub mod vm;
+diff --git a/crates/ekd5/src/officer.rs b/crates/ekd5/src/officer.rs
+index 24ee836..b7e0c26 100644
+--- a/crates/ekd5/src/officer.rs
++++ b/crates/ekd5/src/officer.rs
+@@ -45,7 +45,7 @@ pub fn item_name(items: &[u8], id: u8) -> String {
+     let o = id as usize * 25;
+     let Some(r) = items.get(o..o + 17) else { return String::new() };
+     let e = r.iter().position(|&b| b == 0).unwrap_or(17);
+-    encoding_rs::EUC_KR.decode(&r[..e]).0.to_string()
++    encoding_rs::BIG5.decode(&r[..e]).0.to_string()
+ }
+ 
+ /// 아이템 갈래 (원작 FUN_0040cb6d): 0 무기 1 방어구 2 보조 3 소모품
+diff --git a/crates/ekd5/src/strategy.rs b/crates/ekd5/src/strategy.rs
+index 4fb60ff..d9fb0f4 100644
+--- a/crates/ekd5/src/strategy.rs
++++ b/crates/ekd5/src/strategy.rs
+@@ -167,7 +167,7 @@ pub fn parse(d: &[u8]) -> Vec<Strategy> {
+             let e = r[..12].iter().position(|&b| b == 0).unwrap_or(12);
+             Strategy {
+                 id: i as u8,
+-                name: encoding_rs::EUC_KR.decode(&r[..e]).0.to_string(),
++                name: encoding_rs::BIG5.decode(&r[..e]).0.to_string(),
+                 target: r[12],
+                 range: r[13],
+                 area: r[14],
+diff --git a/web/ekd5.js b/web/ekd5.js
+index f6079e5..699e0a0 100644
+--- a/web/ekd5.js
++++ b/web/ekd5.js
+@@ -20,7 +20,7 @@
+   let scaleK = 0;
+   // 선명한 글자: 엔진이 가려지지 않은 글자를 비트맵에서 지우고 (x, y, 칸 폭, 색, 그림자, 글자) 목록으로 넘김 → 실제 화소 크기로 글꼴을 그림.
+   // 칸 (한글 16×14, 반각 8×16) 가운데에 맞추고, 넓으면 가로로 줄임. 그림자는 원작처럼 오른쪽 아래 1화소
+-  const FONT_FAM = '"Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR","Malgun Gothic","Nanum Gothic",sans-serif';
++  const FONT_FAM = '"Microsoft JhengHei","PingFang TC","Noto Sans TC","Noto Sans CJK TC",sans-serif';
+   const widthCache = new Map();
+   // 큰 글자 (전투 이름·작전개시·턴 표시·일기토 이름 등): 원작은 굴림체 굵게를 0/1 모양으로 찍어 확대하면 계단이 짐 → 실제 화소 크기로 층마다 그림.
+   // 배치는 textMask 와 같게 (반각 h/2, 전각 h 칸 가운데, 넓으면 가로로 줄임)
+@@ -124,8 +124,8 @@
+   let loading = 0;
+   // 큰 글자 (일기토 이름·VS·승부): 원작은 굴림체 굵게 (CreateFont 높이 h, 반각 폭 h/2) → 캔버스로 그려 0/1 모양으로 줌
+   async function textMask(h, text) {
+-    const fam = '"GulimChe","굴림체","Gulim","굴림","Nanum Gothic Coding","D2Coding",monospace';
+-    try { await document.fonts.load(`bold ${h}px "Nanum Gothic Coding"`, text); } catch (_) {}
++    const fam = '"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif';
++    try { await document.fonts.ready; } catch (_) {}
+     const half = (ch) => ch.charCodeAt(0) < 0x80;
+     const w = [...text].reduce((a, ch) => a + (half(ch) ? h / 2 : h), 0) | 0;
+     const cv = document.createElement("canvas"); cv.width = Math.max(1, w); cv.height = h;
+@@ -342,17 +342,16 @@
+   const fitBtn = document.getElementById("fit");
+   let fill = false;
+   try { fill = localStorage.getItem("ekd5-fill") === "1"; } catch (_) {}
+-  const applyFit = () => { document.body.classList.toggle("fill", fill); fitBtn.textContent = "화면 맞춤: " + (fill ? "꽉 채우기" : "비율 유지"); };
++  const applyFit = () => { document.body.classList.toggle("fill", fill); fitBtn.textContent = "畫面填滿：" + (fill ? "填滿畫面" : "維持比例"); };
+   applyFit();
+   fitBtn.addEventListener("click", (e) => { e.preventDefault(); fill = !fill; applyFit(); try { localStorage.setItem("ekd5-fill", fill ? "1" : "0"); } catch (_) {} });
+   // 화면 방향: 자동 (폰 방향대로) / 세로 고정 / 가로 고정. 폰이 고정을 못 하면 (아이폰 등) 앱을 90도 돌려 그림
+   // 글자: 선명 (기본, 고해상도 글꼴) / 원작 (비트맵 그대로)
+   const fontBtn = document.getElementById("fontBtn");
+-  let hires = true;
+-  try { hires = localStorage.getItem("ekd5-font") !== "orig"; } catch (_) {}
+-  const applyFont = () => { w.set_hires(hires ? 1 : 0); fontBtn.textContent = "글자: " + (hires ? "선명하게" : "원작 그대로"); };
+-  applyFont();
+-  fontBtn.addEventListener("click", (e) => { e.preventDefault(); hires = !hires; applyFont(); try { localStorage.setItem("ekd5-font", hires ? "new" : "orig"); } catch (_) {} });
++  // The supplied source has no bitmap font; keep browser text enabled.
++  w.set_hires(1);
++  fontBtn.textContent = "文字：瀏覽器字型";
++  fontBtn.disabled = true;
+   const orientBtn = document.getElementById("orient");
+   let orient = "auto";
+   try { orient = localStorage.getItem("ekd5-orient") || "auto"; } catch (_) {}
+@@ -394,7 +393,7 @@
+       app.style.width = W + "px"; app.style.height = H + "px";
+       bs.setProperty("--vw", (W - sl - sr) + "px"); bs.setProperty("--vh", (H - st - sb) + "px");
+     }
+-    orientBtn.textContent = "화면 방향: " + ({ auto: "자동 (폰 방향대로)", port: "세로 고정", land: "가로 고정" })[orient];
++    orientBtn.textContent = "畫面方向：" + ({ auto: "自動（依裝置方向）", port: "固定直向", land: "固定橫向" })[orient];
+   }
+   applyOrient();
+   addEventListener("resize", applyOrient);
+@@ -413,7 +412,7 @@
+   let speed = 1, fastTick = 0;
+   try { const v = parseFloat(localStorage.getItem("ekd5-speed") || (localStorage.getItem("ekd5-fast") === "1" ? "4" : "1")); if (SPEEDS.includes(v)) speed = v; } catch (_) {}
+   const fastBtn = document.getElementById("fast");
+-  const showSpeed = () => { fastBtn.classList.toggle("on", speed > 1); fastBtn.innerHTML = speed > 1 ? `×${speed}<br>▶▶` : "속도<br>×1"; };
++  const showSpeed = () => { fastBtn.classList.toggle("on", speed > 1); fastBtn.innerHTML = speed > 1 ? `×${speed}<br>▶▶` : "速度<br>×1"; };
+   showSpeed();
+   const toggleFast = () => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; showSpeed(); try { localStorage.setItem("ekd5-speed", String(speed)); } catch (_) {} };
+   fastBtn.addEventListener("click", (e) => { e.preventDefault(); toggleFast(); });
+@@ -433,7 +432,7 @@
+ 
+   // ---------- 소리 설정 창 ----------
+   const sndPanel = document.getElementById("sndPanel"), sndBgm = document.getElementById("sndBgm"), sndSfx = document.getElementById("sndSfx");
+-  const sndLabels = () => { sndBgm.textContent = "배경음악: " + (bgmOn ? "켜짐 🔊" : "꺼짐 🔇"); sndSfx.textContent = "효과음: " + (sfxOn ? "켜짐 🔊" : "꺼짐 🔇"); };
++  const sndLabels = () => { sndBgm.textContent = "背景音樂：" + (bgmOn ? "開啟 🔊" : "關閉 🔇"); sndSfx.textContent = "音效：" + (sfxOn ? "開啟 🔊" : "關閉 🔇"); };
+   sndLabels();
+   document.getElementById("snd").addEventListener("click", (e) => { e.preventDefault(); unlockAudio(); sndPanel.style.display = sndPanel.style.display === "flex" ? "none" : "flex"; });
+   document.getElementById("sndClose").addEventListener("click", () => { sndPanel.style.display = "none"; });
+@@ -482,7 +481,7 @@
+   // ---------- 회차 공통 기록 (엔딩·보물도감) ----------
+   try { const c = localStorage.getItem("ekd5-common"); if (c) withStr(c, (p, n) => w.set_common(p, n)); } catch (_) {}
+ 
+-  // ---------- 저장 슬롯 (그 화면 그대로: 전투 중 내 차례·본진) — 5칸 + 단계 시작 자동 저장 ----------
++  // ---------- 저장 슬롯 (그 화면 그대로: 전투 중 내 차례·본진) — 5칸 + 階段開始 자동 저장 ----------
+   const toastEl = document.getElementById("toast");
+   let toastTimer = 0;
+   function toast(t) { toastEl.textContent = t; toastEl.style.display = "block"; clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.style.display = "none", 1800); }
+@@ -499,7 +498,7 @@
+     const q = ls.get("ekd5-slot-" + i);
+     if (!q) return null;
+     let d = "";
+-    try { const j = JSON.parse(q); const where = j.battle ? (j.battle.objective ? "전투 · " + j.battle.objective : "전투") : (j.place && (j.place[1] || j.place[0])) || "본진"; d = `${j.stage}단계 · ${where}`; } catch (_) { d = "?"; }
++    try { const j = JSON.parse(q); const where = j.battle ? (j.battle.objective ? "戰鬥 · " + j.battle.objective : "戰鬥") : (j.place && (j.place[1] || j.place[0])) || "本營"; d = `${j.stage}階段 · ${where}`; } catch (_) { d = "?"; }
+     return { text: d, time: ls.get("ekd5-slot-" + i + "-time") || "" };
+   }
+   let paused = false;
+@@ -509,21 +508,21 @@
+   // mode: "save" | "load" | "start"
+   function openSlots(mode) {
+     paused = true;
+-    slotTitle.textContent = mode === "save" ? "어느 칸에 저장할까요?" : "어느 칸을 불러올까요?";
++    slotTitle.textContent = mode === "save" ? "要儲存到哪個欄位？" : "要讀取哪個欄位？";
+     slotList.innerHTML = "";
+     for (let i = 1; i <= NSLOT; i++) {
+       const info = slotInfo(i);
+       const b = document.createElement("button");
+       b.className = "slot";
+-      b.innerHTML = `<b>${i}</b> ${info ? info.text + "<small>" + info.time + "</small>" : "<span style='opacity:.5'>비어 있음</span>"}`;
++      b.innerHTML = `<b>${i}</b> ${info ? info.text + "<small>" + info.time + "</small>" : "<span style='opacity:.5'>空白</span>"}`;
+       if (mode !== "save" && !info) b.disabled = true;
+       b.addEventListener("click", () => {
+         if (mode === "save") {
+           const s = readOut(w.quick_save());
+-          if (!s) { toast("지금은 저장할 수 없습니다 (전투 중 내 차례 · 본진에서 저장)"); return; }
+-          if (info && !confirm(`${i}번 칸에 덮어쓸까요?`)) return;
+-          if (ls.set("ekd5-slot-" + i, s)) { ls.set("ekd5-slot-" + i + "-time", new Date().toLocaleString("ko-KR")); toast(`${i}번 칸에 저장했습니다`); closeSlots(); }
+-          else toast("저장 실패 (브라우저 저장소)");
++          if (!s) { toast("目前無法儲存（請在我軍回合或本營儲存）"); return; }
++          if (info && !confirm(`${i}號欄位已有存檔，確定覆寫？`)) return;
++          if (ls.set("ekd5-slot-" + i, s)) { ls.set("ekd5-slot-" + i + "-time", new Date().toLocaleString("zh-TW")); toast(`${i}號欄位已儲存`); closeSlots(); }
++          else toast("儲存失敗（瀏覽器儲存空間）");
+         } else if (mode === "start") {
+           withStr(ls.get("ekd5-slot-" + i), (p, n) => w.quick_restore(p, n));
+           closeSlots();
+@@ -537,22 +536,22 @@
+     }
+     slotExtra.innerHTML = "";
+     const add = (label, fn) => { const b = document.createElement("button"); b.className = "slot small"; b.textContent = label; b.addEventListener("click", fn); slotExtra.appendChild(b); };
+-    if (mode === "save") add("불러오기로", () => openSlots("load"));
+-    if (mode === "load") add("저장으로", () => openSlots("save"));
++    if (mode === "save") add("切換到讀取", () => openSlots("load"));
++    if (mode === "load") add("切換到儲存", () => openSlots("save"));
+     const auto = ls.get("ekd5-save");
+     if (mode !== "save" && auto && !/^[123];0;/.test(auto)) {
+       // 본진 이어하기 저장은 중간 저장 형식 (JSON, 단계 = 출진 전 이야기 단계)
+-      let label = auto.split(";")[1] + "단계 시작";
+-      if (auto[0] === "{") { try { label = (JSON.parse(auto).stage + 1) + "단계 출진 전 본진"; } catch (_) { label = "본진"; } }
+-      add(`자동 저장 (${label})`, () => {
++      let label = auto.split(";")[1] + "階段開始";
++      if (auto[0] === "{") { try { label = (JSON.parse(auto).stage + 1) + "階段出陣前本營"; } catch (_) { label = "本營"; } }
++      add(`自動儲存（${label})`, () => {
+         if (mode === "start") { withStr(auto, (p, n) => w.restore(p, n)); closeSlots(); }
+         else { try { sessionStorage.setItem("ekd5-load", "auto"); } catch (_) {} location.reload(); }
+       });
+     }
+-    // 사실·가상 갈림길 저장 (64단계 시작, 다른 자동 저장에 덮이지 않음) — 한 루트를 깬 뒤 다른 루트로
++    // 사실·가상 갈림길 저장 (64階段開始, 다른 자동 저장에 덮이지 않음) — 한 루트를 깬 뒤 다른 루트로
+     const branch = ls.get("ekd5-branch");
+     if (mode !== "save" && branch) {
+-      add("사실·가상 갈림길 (64단계)", () => {
++      add("史實／虛構分歧點（第 64 階段）", () => {
+         if (mode === "start") { withStr(branch, (p, n) => w.restore(p, n)); closeSlots(); }
+         else { try { sessionStorage.setItem("ekd5-load", "branch"); } catch (_) {} location.reload(); }
+       });
+@@ -560,13 +559,13 @@
+     // 회차 이어하기: 엔딩을 본 뒤 갈림길부터, 엔딩 때 장수·장비·창고·돈 그대로 (적 레벨 상한 없음)
+     const carry = ls.get("ekd5-carry");
+     if (mode !== "save" && branch && carry) {
+-      add("갈림길부터 이어하기 (엔딩 때 장수 그대로)", () => {
++      add("從分歧點繼續（保留結局時的武將）", () => {
+         if (mode === "start") { withStr(branch, (p, n) => w.restore(p, n)); withStr(carry, (p, n) => w.set_carry(p, n)); closeSlots(); }
+         else { try { sessionStorage.setItem("ekd5-load", "carry"); } catch (_) {} location.reload(); }
+       });
+     }
+-    if (mode === "start") add("처음부터", closeSlots);
+-    else add("닫기", closeSlots);
++    if (mode === "start") add("從頭開始", closeSlots);
++    else add("關閉", closeSlots);
+     slotsEl.style.display = "flex";
+   }
+   document.getElementById("save").addEventListener("click", (e) => { e.preventDefault(); openSlots("save"); });
+@@ -701,7 +700,7 @@
+       drawText();
+       drawBig();
+       // 브라우저는 첫 터치 전엔 소리를 못 냄 → 그동안 작은 안내만
+-      setStatus(loading > 0 ? "불러오는 중…" : "");
++      setStatus(loading > 0 ? "載入中…" : "");
+       soundHint.style.display = audioOk ? "none" : "block";
+     }
+     last = now;
+diff --git a/web/index.html b/web/index.html
+index e4015ba..58a40fd 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -1,5 +1,5 @@
+ <!doctype html>
+-<html lang="ko">
++<html lang="zh-Hant-TW">
+ <head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+@@ -7,19 +7,19 @@
+ <meta name="mobile-web-app-capable" content="yes">
+ <meta name="theme-color" content="#000000">
+ <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+-<meta name="apple-mobile-web-app-title" content="조조전">
++<meta name="apple-mobile-web-app-title" content="三國志曹操傳">
+ <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+ <link rel="apple-touch-icon" href="data/icon-180.png">
+ <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+ <link href="https://fonts.googleapis.com/css2?family=Nanum+Gothic+Coding:wght@700&display=swap" rel="stylesheet">
+-<title>삼국지 조조전 (리메이크 엔진)</title>
++<title>三國志曹操傳（重製引擎）</title>
+ <style>
+   :root { --bar: 64px; --side: 30px; --btn-bg: rgba(255,255,255,.10); --btn-bd: rgba(255,255,255,.22); --fg: #e8e8e8;
+     --vw: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
+     --vh: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+   @supports (height: 100dvh) { :root { --vh: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); } }
+   html, body { margin: 0; height: 100%; background: #000; color: var(--fg); overflow: hidden;
+-    font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
++    font-family: -apple-system, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
+     overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+   #app { position: fixed; inset: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+@@ -99,42 +99,42 @@
+ </head>
+ <body>
+ <div id="app">
+-  <div id="fame"><span id="fameTop" class="fameLabel"><span>가상</span><b id="fameTopN">-</b></span><div id="fameBox"><canvas id="fameCv" width="200" height="8"></canvas></div><span id="fameBot" class="fameLabel"><b id="fameBotN">-</b><span>사실</span></span></div>
++  <div id="fame"><span id="fameTop" class="fameLabel"><span>虛構</span><b id="fameTopN">-</b></span><div id="fameBox"><canvas id="fameCv" width="200" height="8"></canvas></div><span id="fameBot" class="fameLabel"><b id="fameBotN">-</b><span>史實</span></span></div>
+ <div id="safeProbe" style="position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
+   <canvas id="screen" width="640" height="480"></canvas>
+   <div id="bar">
+-    <button id="fast">속도<br>×1</button>
+-    <button id="menu">메뉴</button>
+-    <button id="save">저장</button>
+-    <button id="map">지도</button>
+-    <button id="snd">설정</button>
+-    <button id="cancel">취소</button>
+-    <button id="skip">넘기기</button>
++    <button id="fast">速度<br>×1</button>
++    <button id="menu">選單</button>
++    <button id="save">儲存</button>
++    <button id="map">地圖</button>
++    <button id="snd">設定</button>
++    <button id="cancel">取消</button>
++    <button id="skip">繼續</button>
+   </div>
+ 
+ <video id="movie" playsinline preload="none"></video>
+-<a id="testBackBtn" href="test.html" style="display:none;position:fixed;left:8px;top:30px;z-index:38;background:rgba(154,100,44,.92);color:#fff;border:1px solid #e0b060;border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700;text-decoration:none">🗺 전장 목록</a>
+-<div id="soundHint" style="position:fixed;left:8px;bottom:8px;font-size:12px;opacity:.7;pointer-events:none">🔇 화면을 누르면 소리가 켜집니다</div>
++<a id="testBackBtn" href="test.html" style="display:none;position:fixed;left:8px;top:30px;z-index:38;background:rgba(154,100,44,.92);color:#fff;border:1px solid #e0b060;border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700;text-decoration:none">🗺 戰場列表</a>
++<div id="soundHint" style="position:fixed;left:8px;bottom:8px;font-size:12px;opacity:.7;pointer-events:none">🔇 點擊畫面後開啟聲音</div>
+ <div id="toast" style="display:none;position:fixed;left:50%;top:18%;transform:translateX(-50%);background:rgba(0,0,0,.8);border:1px solid rgba(255,255,255,.3);padding:10px 16px;border-radius:10px;font-size:15px;z-index:30;pointer-events:none"></div>
+-<button id="update" style="display:none;position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:40;background:#8a5a2b;color:#fff;border:1px solid #c08040;border-radius:10px;padding:10px 16px;font-size:15px">새 버전이 있습니다 — 눌러서 새로고침</button>
++<button id="update" style="display:none;position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:40;background:#8a5a2b;color:#fff;border:1px solid #c08040;border-radius:10px;padding:10px 16px;font-size:15px">有新版本，點擊重新載入</button>
+ <div id="sndPanel" style="display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:35;background:rgba(20,20,20,.94);border:1px solid rgba(255,255,255,.3);border-radius:12px;padding:12px;display:none;flex-direction:column;gap:8px;min-width:200px">
+   <button id="sndBgm" class="tog"></button>
+   <button id="sndSfx" class="tog"></button>
+-  <div style="font-size:12px;opacity:.75;line-height:1.4">배경음악을 끄면 폰에서 듣던<br>다른 음악이 멈추지 않고 같이 납니다</div>
++  <div style="font-size:12px;opacity:.75;line-height:1.4">關閉背景音樂後，可同時播放<br>手機上的其他音樂</div>
+   <button id="orient" class="tog"></button>
+   <button id="fit" class="tog"></button>
+   <button id="fontBtn" class="tog"></button>
+-  <button id="full" class="tog">전체 화면</button>
+-  <button id="testToolBtn" class="tog">🗺 전장 테스트 도구</button>
+-  <button id="installBtn" class="tog">📲 홈 화면에 설치</button>
+-  <button id="sndClose" class="tog">닫기</button>
++  <button id="full" class="tog">全螢幕</button>
++  <button id="testToolBtn" class="tog">🗺 戰場測試工具</button>
++  <button id="installBtn" class="tog">📲 安裝至主畫面</button>
++  <button id="sndClose" class="tog">關閉</button>
+ </div>
+ <div id="slots" style="display:none"><div class="slotBox">
+   <div id="slotTitle" style="font-size:16px;font-weight:700;margin-bottom:4px"></div>
+   <div id="slotList"></div>
+   <div id="slotExtra"></div>
+ </div></div>
+-<div id="status">불러오는 중…</div>
++<div id="status">載入中…</div>
+ </div>
+ <script src="install.js"></script>
+ <script src="ekd5.js"></script>
+diff --git a/web/install.js b/web/install.js
+index c168ebe..66dd8f9 100644
+--- a/web/install.js
++++ b/web/install.js
+@@ -36,7 +36,7 @@
+     if (panel) return;
+     panel = el("div", { id: "installPanel" });
+     const box = el("div", { className: "installBox" });
+-    box.appendChild(el("div", { className: "installTitle" }, "📲 홈 화면에 설치하기"));
++    box.appendChild(el("div", { className: "installTitle" }, "📲 安裝至主畫面"));
+     body = el("div", { className: "installBody" });
+     actions = el("div", { className: "installActions" });
+     box.appendChild(body);
+@@ -51,21 +51,21 @@
+     b.addEventListener("click", fn);
+     actions.appendChild(b);
+   }
+-  const why = "<p>홈 화면에 설치하면 주소창 없이 <b>전체 화면</b>으로, 일반 앱처럼 아이콘을 눌러 바로 시작할 수 있어요.</p>";
++  const why = "<p>安裝至主畫面後，可省去網址列並以全螢幕啟動遊戲。</p>";
+   function render() {
+     build();
+     actions.innerHTML = "";
+     panel.querySelectorAll(".installArrow").forEach((a) => a.remove());
+     if (inApp) {
+       body.innerHTML = why +
+-        "<p>지금은 카카오톡 같은 <b>앱 안의 브라우저</b>라서 설치할 수 없어요.</p>" +
+-        "<ol><li>화면 구석의 <b>⋮</b> 또는 <b>…</b> 메뉴를 누르고</li>" +
+-        `<li><b>${ios ? "Safari로 열기" : "다른 브라우저로 열기"}</b>를 고른 뒤</li>` +
+-        "<li>열린 브라우저에서 다시 이 안내를 따라 주세요.</li></ol>" +
+-        "<p class='installNote'>새 브라우저에서 비밀번호를 물으면 처음 받은 링크로 다시 열어 주세요.</p>";
++        "<p>目前使用應用程式內建瀏覽器，無法安裝。</p>" +
++        "<ol><li>點擊畫面角落的 <b>⋮</b> 或 <b>…</b> 選單</li>" +
++        `<li><b>${ios ? "以 Safari 開啟" : "以其他瀏覽器開啟"}</b>後</li>` +
++        "<li>再於新開啟的瀏覽器依照指示操作。</li></ol>" +
++        "<p class='installNote'>若新瀏覽器要求密碼，請用原本的連結重新開啟。</p>";
+     } else if (deferred) {
+-      body.innerHTML = why + "<p>아래 <b>[설치하기]</b>를 누르고, 뜨는 창에서 한 번 더 <b>설치</b>를 누르면 끝이에요.</p>";
+-      button("설치하기", true, async () => {
++      body.innerHTML = why + "<p>點擊下方「安裝」，並在系統提示中再次確認。</p>";
++      button("安裝", true, async () => {
+         const d = deferred;
+         deferred = null;
+         if (!d) return;
+@@ -74,23 +74,23 @@
+       });
+     } else if (ios && !iosOther) {
+       body.innerHTML = why +
+-        "<ol><li>사파리 <b>아래쪽</b>(또는 주소창 옆)의 <b>공유 버튼</b> <span class='installIcon'>⬆︎</span> 을 누르고<br><span class='installNote'>안 보이면 <b>···</b> 메뉴 안에 있어요</span></li>" +
+-        "<li>목록을 올려서 <b>홈 화면에 추가</b>를 누른 뒤</li>" +
+-        "<li>오른쪽 위 <b>추가</b>를 누르세요.</li></ol>";
++        "<ol><li>Safari <b>下方</b>（或網址列旁）的<b>分享按鈕</b> <span class='installIcon'>⬆︎</span>，然後<br><span class='installNote'>若找不到，請查看 <b>···</b> 選單</span></li>" +
++        "<li>向上捲動清單並點擊<b>加入主畫面</b>，然後</li>" +
++        "<li>點擊右上角的<b>加入</b>。</li></ol>";
+       panel.appendChild(el("div", { className: "installArrow bottom" }, "⬇︎"));
+     } else if (ios) {
+       body.innerHTML = why +
+-        "<ol><li>주소창 <b>오른쪽 위</b>의 <b>공유 버튼</b> <span class='installIcon'>⬆︎</span> 을 누르고</li>" +
+-        "<li><b>홈 화면에 추가</b>를 누른 뒤</li>" +
+-        "<li>오른쪽 위 <b>추가</b>를 누르세요.</li></ol>" +
+-        "<p class='installNote'>메뉴에 없으면 iOS 가 오래된 것이니 사파리로 열어서 추가해 주세요.</p>";
++        "<ol><li>網址列<b>右上角</b>的<b>分享按鈕</b> <span class='installIcon'>⬆︎</span>，然後</li>" +
++        "<li>點擊<b>加入主畫面</b>，然後</li>" +
++        "<li>點擊右上角的<b>加入</b>。</li></ol>" +
++        "<p class='installNote'>若選單沒有此選項，請改用 Safari 開啟。</p>";
+       panel.appendChild(el("div", { className: "installArrow top" }, "⬆︎"));
+     } else {
+       body.innerHTML = why +
+-        "<ol><li>브라우저 오른쪽 위 <b>⋮</b> 메뉴를 누르고</li>" +
+-        "<li><b>앱 설치</b> 또는 <b>홈 화면에 추가</b>를 누르세요.</li></ol>";
++        "<ol><li>點擊瀏覽器右上角的 <b>⋮</b> 選單，然後</li>" +
++        "<li>點擊<b>安裝應用程式</b>或<b>加入主畫面</b>。</li></ol>";
+     }
+-    button(deferred && !inApp ? "나중에" : "확인", false, close);
++    button(deferred && !inApp ? "稍後" : "確定", false, close);
+     panel.style.display = "flex";
+     window.ekd5Install.isOpen = true;
+   }
+diff --git a/web/manifest.webmanifest b/web/manifest.webmanifest
+index 0bffa6a..84dbed2 100644
+--- a/web/manifest.webmanifest
++++ b/web/manifest.webmanifest
+@@ -1,6 +1,6 @@
+ {
+-  "name": "삼국지 조조전",
+-  "short_name": "조조전",
++  "name": "三國志曹操傳",
++  "short_name": "曹操傳",
+   "start_url": "./",
+   "scope": "./",
+   "display": "fullscreen",
+diff --git a/crates/ekd5/src/locale.rs b/crates/ekd5/src/locale.rs
+new file mode 100644
+index 0000000..6b7ede5
+--- /dev/null
++++ b/crates/ekd5/src/locale.rs
+@@ -0,0 +1,318 @@
++use std::borrow::Cow;
++
++/// Translate engine-owned Korean labels at the rendering boundary.
++/// Big5 game-script text already is Traditional Chinese and passes through unchanged.
++pub fn display(text: &str) -> Cow<'_, str> {
++    if !text.chars().any(|c| ('가'..='힣').contains(&c)) {
++        return Cow::Borrowed(text);
++    }
++    if let Some(word) = match text {
++        "비" => Some("下雨"),
++        "눈" => Some("下雪"),
++        "독" => Some("中毒"),
++        "예" => Some("是"),
++        "운" => Some("運氣"),
++        "검" => Some("劍"),
++        "창" => Some("槍"),
++        "활" => Some("弓"),
++        "통솔" => Some("統率"),
++        "민첩" => Some("敏捷"),
++        _ => None,
++    } {
++        return Cow::Borrowed(word);
++    }
++    let mut out = text.to_owned();
++    for &(from, to) in EXTRA_RULES.iter().chain(RULES.iter()) {
++        if out.contains(from) {
++            out = out.replace(from, to);
++        }
++    }
++    Cow::Owned(out)
++}
++
++// Long phrases precede shorter terms so system prompts remain readable.
++const RULES: &[(&str, &str)] = &[
++    ("부대를 길게 누르면 장수 정보를 볼 수 있습니다", "長按部隊可查看武將資訊"),
++    ("조조 및 필수 출진 장수는 자리가 고정되어 있습니다", "曹操與必須出陣的武將位置固定"),
++    ("파란색 배치 가능 자리를 선택하세요", "請選擇藍色的可配置位置"),
++    ("먼저 옮길 장수를 선택하세요", "請先選擇要移動的武將"),
++    ("고정 배치 장수는 옮길 수 없습니다", "固定配置的武將無法移動"),
++    ("해당 병종이 설 수 없는 지형입니다", "該兵種無法站在此地形"),
++    ("원래 출진 순서대로 배치했습니다", "已依原出陣順序配置"),
++    ("고정 장수를 제외하고 무작위로 배치했습니다", "已隨機配置非固定武將"),
++    ("전투를 오래 끌었으므로 퇴각하겠습니다.", "戰鬥拖延過久，決定撤退。"),
++    ("쓸 수 있는 책략이 없습니다", "沒有可使用的策略"),
++    ("아이템을 누르면 아이템 정보", "點擊物品查看資訊"),
++    ("책략을 누르면 설명", "點擊策略查看說明"),
++    ("아이템의 효과와 설명을 보려면", "若要查看物品效果與說明"),
++    ("장비 가능 부대", "可裝備的部隊"),
++    ("길게 누르기 = 정보", "長按＝查看資訊"),
++    ("낄 수 있는 아이템이 없습니다", "沒有可裝備的物品"),
++    ("(창고가 비어 있다)", "（倉庫為空）"),
++    ("(파는 물건이 없다)", "（沒有可出售的物品）"),
++    ("(팔 물건이 없다)", "（沒有可出售的物品）"),
++    ("보물은 이미 모두 드렸습니다.", "寶物已全部交付。"),
++    ("놓친 보물이 없습니다", "沒有遺漏的寶物"),
++    ("현재의 상태로 충분하다고 생각하오.", "我認為目前這樣就足夠了。"),
++    ("기꺼이 받겠소.", "我樂意收下。"),
++    ("그런 건 필요없소.", "我不需要那個。"),
++    ("이야기할 사람이 없다", "沒有可以對話的人"),
++    ("누구와 이야기할까", "要與誰對話？"),
++    ("모두 받기", "全部領取"),
++    ("승리 조건", "勝利條件"),
++    ("미실행 부대 검색", "尋找未行動部隊"),
++    ("지형 정보 일람", "地形資訊一覽"),
++    ("소유 아이템 일람", "持有物品一覽"),
++    ("장수 일람", "武將一覽"),
++    ("장수 정보", "武將資訊"),
++    ("장수열전", "武將列傳"),
++    ("부대특성", "部隊特性"),
++    ("부대 속성", "部隊屬性"),
++    ("출진장수", "出陣武將"),
++    ("장수 선택", "選擇武將"),
++    ("전투 시작", "開始戰鬥"),
++    ("턴 종료", "結束回合"),
++    ("다음 자리", "下一個位置"),
++    ("계속 배치", "繼續配置"),
++    ("기본 배치", "預設配置"),
++    ("랜덤 배치", "隨機配置"),
++    ("고정 배치", "固定配置"),
++    ("책략 선택", "選擇策略"),
++    ("도구 선택", "選擇道具"),
++    ("무기 일람", "武器一覽"),
++    ("도구 일람", "道具一覽"),
++    ("창고 일람", "倉庫一覽"),
++    ("아이템 정보", "物品資訊"),
++    ("보물도감", "寶物圖鑑"),
++    ("보물 해금", "解鎖寶物"),
++    ("놓친 보물", "遺漏寶物"),
++    ("재정비", "重新整備"),
++    ("작전회의", "作戰會議"),
++    ("한번 더 플레이하시겠습니까?", "要再玩一次嗎？"),
++    ("다시 도전한다", "再次挑戰"),
++    ("재정비한다", "重新整備"),
++    ("플레이해 주셔서 고맙습니다", "感謝遊玩"),
++    ("사실·가상 갈림길", "史實／虛構分歧點"),
++    ("가상 루트로", "選擇虛構路線"),
++    ("사실 루트로", "選擇史實路線"),
++    ("게이지대로", "依目前數值"),
++    ("작전개시", "作戰開始"),
++    ("전투 보상", "戰鬥獎勵"),
++    ("승리!", "勝利！"),
++    ("패배……", "敗北……"),
++    ("레벨 업!", "升級！"),
++    ("클래스 업", "兵種晉升"),
++    ("무기 레벨 업", "武器升級"),
++    ("방어구 레벨 업", "防具升級"),
++    ("악천후 때는 사용할 수 없습니다.", "惡劣天氣時無法使用。"),
++    ("악천후 때 이외는 사용할 수 없습니다.", "只能在惡劣天氣使用。"),
++    ("맑은 날씨 이외는 사용할 수 없습니다.", "只能在晴天使用。"),
++    ("흐린 날씨 이외는 사용할 수 없습니다.", "只能在陰天使用。"),
++    ("HP가 모자랍니다.", "HP 不足。"),
++    ("MP가 모자랍니다", "MP 不足"),
++    ("대상이 없습니다", "沒有目標"),
++    ("더 이상 레벨을 올릴 수 없습니다.", "無法再提升等級。"),
++    ("더 이상 클래스를 올릴 수 없습니다.", "無法再晉升兵種。"),
++    ("클래스 업을 할 수 없는 부대입니다.", "此部隊無法晉升兵種。"),
++    ("혼란 회복", "解除混亂"),
++    ("포박 회복", "解除定身"),
++    ("봉책 회복", "解除封策"),
++    ("독 회복", "解除中毒"),
++    ("상태 회복", "解除異常狀態"),
++    ("모두 회복", "全部恢復"),
++    ("매턴 HP회복", "每回合恢復 HP"),
++    ("매턴 MP회복", "每回合恢復 MP"),
++    ("매턴 상태 회복", "每回合解除異常狀態"),
++    ("공격명중", "攻擊命中"),
++    ("책략 명중", "策略命中"),
++    ("책략 손해 경감", "策略傷害減輕"),
++    ("간접 손해 경감", "遠程傷害減輕"),
++    ("소지 아이템", "持有物品"),
++    ("소지금", "持有金錢"),
++    ("판매가", "售價"),
++    ("무기상", "武器商"),
++    ("도구상", "道具商"),
++    ("구입해도 좋습니까?", "確定購買嗎？"),
++    ("매각해도 좋습니까?", "確定出售嗎？"),
++    ("앞의 장수로", "上一位武將"),
++    ("다음 장수로", "下一位武將"),
++    ("다음 쪽", "下一頁"),
++    ("부대속성순", "依部隊屬性"),
++    ("공격력순", "依攻擊力"),
++    ("정신력순", "依精神力"),
++    ("방어력순", "依防禦力"),
++    ("레벨순", "依等級"),
++    ("장비중", "已裝備"),
++    ("부동 공격", "定身攻擊"),
++    ("혼란 이동", "混亂移動"),
++    ("독 공격", "中毒攻擊"),
++    ("금책 공격", "封策攻擊"),
++    ("회심 공격", "致命攻擊"),
++    ("기마 공격", "騎兵攻擊"),
++    ("무반격 공격", "無反擊攻擊"),
++    ("매턴", "每回合"),
++    ("아군 차례", "我軍回合"),
++    ("해독", "解毒"),
++    ("대기", "待機"),
++    ("적군 차례", "敵軍回合"),
++    ("마지막 차례", "最後回合"),
++    ("맑음", "晴天"),
++    ("흐림", "陰天"),
++    ("호우", "大雨"),
++    ("공격력", "攻擊力"),
++    ("정신력", "精神力"),
++    ("방어력", "防禦力"),
++    ("순발력", "敏捷力"),
++    ("이동력", "移動力"),
++    ("통솔력", "統率力"),
++    ("민첩성", "敏捷"),
++    ("경험치", "經驗值"),
++    ("경험", "經驗"),
++    ("무력", "武力"),
++    ("지력", "智力"),
++    ("정신", "精神"),
++    ("순발", "敏捷"),
++    ("사기", "士氣"),
++    ("이동", "移動"),
++    ("공격", "攻擊"),
++    ("방어", "防禦"),
++    ("회복", "恢復"),
++    ("장비", "裝備"),
++    ("무기", "武器"),
++    ("방어구", "防具"),
++    ("보조", "輔助"),
++    ("아이템", "物品"),
++    ("책략", "策略"),
++    ("도구", "道具"),
++    ("장수", "武將"),
++    ("부대", "部隊"),
++    ("병종", "兵種"),
++    ("지형", "地形"),
++    ("본진", "本營"),
++    ("출진", "出陣"),
++    ("구입", "購買"),
++    ("매각", "出售"),
++    ("창고", "倉庫"),
++    ("보물", "寶物"),
++    ("메뉴", "選單"),
++    ("대화", "對話"),
++    ("능력", "能力"),
++    ("상태", "狀態"),
++    ("효과", "效果"),
++    ("속성", "屬性"),
++    ("가격", "價格"),
++    ("소지", "持有"),
++    ("재고", "庫存"),
++    ("이름", "名稱"),
++    ("단계", "階段"),
++    ("레벨", "等級"),
++    ("클래스", "兵種"),
++    ("턴", "回合"),
++    ("차례", "回合"),
++    ("승리", "勝利"),
++    ("패배", "敗北"),
++    ("아군", "我軍"),
++    ("우군", "友軍"),
++    ("적군", "敵軍"),
++    ("고정", "固定"),
++    ("원군", "援軍"),
++    ("빈칸", "空位"),
++    ("취소", "取消"),
++    ("결정", "確定"),
++    ("확인", "確認"),
++    ("종료", "結束"),
++    ("닫음", "關閉"),
++    ("안내", "說明"),
++    ("없음", "無"),
++    ("혼란", "混亂"),
++    ("포박", "定身"),
++    ("봉책", "封策"),
++    ("정상", "正常"),
++    ("실패", "失敗"),
++    ("아니오", "否"),
++];
++
++#[cfg(test)]
++mod tests {
++    use super::display;
++
++    #[test]
++    fn translates_engine_labels_and_preserves_original_script_text() {
++        assert_eq!(display("공격 / 책략 / 대기"), "攻擊 / 策略 / 待機");
++        assert_eq!(display("전투 시작"), "開始戰鬥");
++        assert_eq!(display("통솔"), "統率");
++        assert_eq!(display("통솔력"), "統率力");
++        assert_eq!(display("민첩성"), "敏捷");
++        assert_eq!(display("隊長，咱們得快點！"), "隊長，咱們得快點！");
++    }
++}
++
++
++const EXTRA_RULES: &[(&str, &str)] = &[
++    ("위의 탭으로 능력·장비·책략·장수열전·", "上方頁籤可查看能力、裝備、策略、武將列傳與"),
++    ("부대특성을 볼 수 있습니다.", "部隊特性。"),
++    ("장비 탭에서 아이템을 누르면 아이템 정보,", "在裝備頁籤點選物品可查看資訊，"),
++    ("책략 탭에서 책략을 누르면 설명이 나옵니다.", "在策略頁籤點選策略可查看說明。"),
++    ("매턴 무기Exp획득", "每回合取得武器經驗"),
++    ("매턴 방어구Exp획득", "每回合取得防具經驗"),
++    ("매턴 Exp획득", "每回合取得經驗"),
++    ("획득 Exp보조", "獲得經驗增加"),
++    ("공격력 보조", "攻擊力增加"),
++    ("정신력 보조", "精神力增加"),
++    ("방어력 보조", "防禦力增加"),
++    ("순발력 보조", "敏捷力增加"),
++    ("사기 보조", "士氣增加"),
++    ("이동력 보조", "移動力增加"),
++    ("HP보조", "HP 增加"),
++    ("MP보조", "MP 增加"),
++    ("돌격 이동", "突擊移動"),
++    ("험로 이동", "崎嶇地形移動"),
++    ("반격 반격", "反擊強化"),
++    ("간접 공격", "遠程攻擊"),
++    ("찔러 공격", "穿透攻擊"),
++    ("인도 공격", "引導攻擊"),
++    ("화계 책략 보조", "火系策略強化"),
++    ("바람계 책략 보조", "風系策略強化"),
++    ("MP절약", "節省 MP"),
++    ("책략 모방", "模仿策略"),
++    ("공격 방어 보조", "物理防禦強化"),
++    ("책략 방어 보조", "策略防禦強化"),
++    ("전 방어 보조", "全防禦強化"),
++    ("간접 방어", "遠程防禦"),
++    ("회심 방어", "致命攻擊防禦"),
++    ("2번 방어", "二次防禦"),
++    ("MP방어", "MP 防禦"),
++    ("자동 콩 사용", "自動使用恢復道具"),
++    ("무력 상승", "武力上升"),
++    ("지력 상승", "智力上升"),
++    ("통솔력 상승", "統率力上升"),
++    ("민첩성 상승", "敏捷上升"),
++    ("운 상승", "運氣上升"),
++    ("레벨 상승", "等級上升"),
++    ("클래스 상승", "兵種晉升"),
++    ("공격 (불)", "火系攻擊"),
++    ("공격 (물)", "水系攻擊"),
++    ("공격 (땅)", "地系攻擊"),
++    ("공격 (바람)", "風系攻擊"),
++    ("HP흡수", "吸收 HP"),
++    ("MP흡수", "吸收 MP"),
++    ("능력 하강", "能力下降"),
++    ("방어 하강", "防禦下降"),
++    ("민첩 하강", "敏捷下降"),
++    ("사기 하강", "士氣下降"),
++    ("능력 상승", "能力上升"),
++    ("군주계", "君主系"),
++    ("보병계", "步兵系"),
++    ("궁병계", "弓兵系"),
++    ("기병계", "騎兵系"),
++    ("궁기병계", "弓騎兵系"),
++    ("포차계", "炮車系"),
++    ("무도가계", "武鬥家系"),
++    ("적병계", "賊兵系"),
++    ("책사계", "策士系"),
++    ("풍수사계", "風水士系"),
++    ("도사계", "道士系"),
++    ("기마책사계", "騎馬策士系"),
++    ("무희계", "舞姬系"),
++    ("조조군", "曹操軍"),
++];

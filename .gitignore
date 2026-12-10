@@ -1,0 +1,16 @@
+/tools/
+/edk5/
+/edk5-web/
+/data/
+/artifacts/
+/target/
+*.e5
+*.eex
+*.e5s
+*.exe
+*.dll
+*.wav
+*.avi
+*.mp3
+*.dat
+*.16p
