@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="三國志曹操傳">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="data/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nanum+Gothic+Coding:wght@700&display=swap" rel="stylesheet">
+<title>三國志曹操傳（重製引擎）</title>
+<style>
+  :root { --bar: 64px; --side: 30px; --btn-bg: rgba(255,255,255,.10); --btn-bd: rgba(255,255,255,.22); --fg: #e8e8e8;
+    --vw: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
+    --vh: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+  @supports (height: 100dvh) { :root { --vh: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); } }
+  html, body { margin: 0; height: 100%; background: #000; color: var(--fg); overflow: hidden;
+    font-family: -apple-system, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
+    overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #app { position: fixed; inset: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  /* 비율 유지: 높이를 꽉 쓰고 남는 폭은 양옆 (왼쪽 사실·가상 게이지 · 오른쪽 버튼) */
+  #screen { image-rendering: auto; background: #000; touch-action: none; display: block;
+    width: min(calc(var(--vw) - var(--bar) - var(--side)), calc(var(--vh) * 4 / 3));
+    height: min(var(--vh), calc((var(--vw) - var(--bar) - var(--side)) * 3 / 4)); }
+  /* 꽉 채우기: 비율을 늘여 남는 곳 없이 */
+  body.fill #screen { width: calc(var(--vw) - var(--bar) - var(--side)); height: var(--vh); }
+  #bar { width: var(--bar); height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; align-items: center; }
+  #bar button { width: 54px; height: 30px; border-radius: 12px; border: 1px solid var(--btn-bd);
+    background: var(--btn-bg); color: var(--fg); font-size: 12px; font-weight: 600; line-height: 1.15; padding: 0; touch-action: manipulation; }
+  #bar button:active, #bar button.on { background: rgba(255,255,255,.32); }
+  #bar #cancel { height: 40px; background: rgba(220,80,80,.25); border-color: rgba(255,120,120,.5); }
+  /* 사실·가상 게이지 (원작 상태줄 200×8, MARK 무늬) — 왼쪽에 세로로 (아래 사실, 위 가상) */
+  #fame { width: var(--side); height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 11px; }
+  #fameBox { width: 12px; height: 204px; position: relative; }
+  #fameCv { position: absolute; left: 50%; top: 50%; width: 200px; height: 10px; transform: translate(-50%, -50%) rotate(-90deg);
+    image-rendering: pixelated; background: #000; border: 1px solid var(--btn-bd); }
+  #fame.blink #fameCv { opacity: .45; }
+  /* 원작 상태 줄: 채운 쪽(빨간 새) = 사실, 나머지(파란 새) = 가상 */
+  /* 이름과 숫자를 바로 세워 두 줄로 (위: 가상·숫자, 아래: 숫자·사실) */
+  .fameLabel { display: flex; flex-direction: column; align-items: center; line-height: 1.15; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .fameLabel b { font-size: 13px; font-variant-numeric: tabular-nums; }
+  #fameTop { color: #8ab4ff; } #fameBot { color: #ff8a80; }
+  #movie { display: none; position: fixed; inset: 0; z-index: 10; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  #movie.on { display: block; }
+  #status { pointer-events: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 15px; text-align: center;
+    background: rgba(0,0,0,.7); padding: 14px 20px; border-radius: 12px; border: 1px solid var(--btn-bd); }
+  #status:empty { display: none; }
+  #rotate { display: none; position: fixed; inset: 0; z-index: 20; background: #000;
+    flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center; font-size: 17px; }
+  /* 세로 배치: 위 화면, 아래 사실·가상 막대와 버튼 */
+  body.port #app { flex-direction: column; justify-content: center; gap: 6px; }
+  body.port #screen { order: 0; width: var(--vw); height: calc(var(--vw) * 3 / 4); }
+  body.port.fill #screen { width: var(--vw); height: min(calc(var(--vh) - 170px), calc(var(--vw) * 1.1)); }
+  body.port #fame { order: 1; width: var(--vw); height: 22px; flex-direction: row; gap: 8px; }
+  body.port #fameBox { width: 204px; height: 12px; }
+  body.port #fameCv { transform: translate(-50%, -50%); }
+  body.port .fameLabel { flex-direction: row; gap: 4px; font-size: 13px; }
+  body.port #fameBot { order: 0; } body.port #fameBox { order: 1; } body.port #fameTop { order: 2; }
+  body.port #bar { order: 2; width: var(--vw); height: auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 6px 10px; box-sizing: border-box; }
+  body.port #bar button { width: 100%; height: 52px; font-size: 15px; }
+  body.port #bar #cancel { height: 52px; }
+  /* 폰이 화면 방향 고정을 못 하면 (아이폰) 앱 전체를 90도 돌려서 맞춤 */
+  /* 돌린 화면의 노치·홈 막대 여백은 JS 가 방향에 맞춰 padding 으로 넣음 */
+  body.rotcw #app, body.rotccw #app { inset: auto; width: 100vh; height: 100vw; top: 0; padding: 0; transform-origin: top left; box-sizing: border-box; }
+  body.rotcw #app { left: 100vw; transform: rotate(90deg); }
+  body.rotccw #app { left: 0; top: 100vh; transform: rotate(-90deg); }
+
+  .tog { font-size: 15px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--btn-bd); background: var(--btn-bg); color: var(--fg); font-weight: 600; text-align: left; }
+  #slots { position: fixed; inset: 0; z-index: 45; background: rgba(0,0,0,.6); align-items: center; justify-content: center; }
+  .slotBox { background: #1c1712; border: 1px solid #8a6a3b; border-radius: 14px; padding: 14px; width: min(420px, 90vw); max-height: 90vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+  #slotList, #slotExtra { display: flex; flex-direction: column; gap: 6px; }
+  #slotExtra { flex-direction: row; flex-wrap: wrap; }
+  .slot { text-align: left; font-size: 15px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--btn-bd); background: var(--btn-bg); color: var(--fg); }
+  .slot b { display: inline-block; width: 22px; color: #e0b060; }
+  .slot small { display: block; opacity: .6; font-size: 12px; margin-left: 22px; }
+  .slot:disabled { opacity: .5; }
+  .slot.small { flex: 1; text-align: center; font-size: 14px; }
+  /* 홈 화면 설치 안내 (install.js) — 앱을 돌려도 실제 화면 기준 */
+  #installPanel { display: none; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.65); align-items: center; justify-content: center; touch-action: auto; }
+  .installBox { background: #1c1712; border: 1px solid #8a6a3b; border-radius: 14px; padding: 16px; width: min(400px, 88vw); max-height: 86vh; overflow: auto; font-size: 15px; line-height: 1.5; }
+  .installTitle { font-size: 18px; font-weight: 700; color: #e0b060; margin-bottom: 6px; }
+  .installBody p { margin: 6px 0; } .installBody ol { margin: 6px 0; padding-left: 22px; } .installBody li { margin: 4px 0; }
+  .installNote { font-size: 13px; opacity: .7; }
+  .installIcon { display: inline-block; border: 1px solid #aaa; border-radius: 4px; padding: 0 4px; font-size: 13px; }
+  .installActions { display: flex; gap: 8px; margin-top: 12px; }
+  .installBtn { flex: 1; font-size: 16px; padding: 12px; border-radius: 10px; border: 1px solid var(--btn-bd); background: var(--btn-bg); color: var(--fg); font-weight: 600; }
+  .installBtn.primary { background: #8a5a2b; border-color: #c08040; color: #fff; }
+  .installArrow { position: fixed; font-size: 40px; color: #e0b060; animation: installBob 1s ease-in-out infinite; pointer-events: none; }
+  .installArrow.bottom { left: 50%; bottom: 10px; transform: translateX(-50%); }
+  .installArrow.top { right: 18px; top: 6px; }
+  @keyframes installBob { 50% { translate: 0 8px; } }
+  .installArrow.top { animation-name: installBobUp; } @keyframes installBobUp { 50% { translate: 0 -8px; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="fame"><span id="fameTop" class="fameLabel"><span>虛構</span><b id="fameTopN">-</b></span><div id="fameBox"><canvas id="fameCv" width="200" height="8"></canvas></div><span id="fameBot" class="fameLabel"><b id="fameBotN">-</b><span>史實</span></span></div>
+<div id="safeProbe" style="position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
+  <canvas id="screen" width="640" height="480"></canvas>
+  <div id="bar">
+    <button id="fast">速度<br>×1</button>
+    <button id="menu">選單</button>
+    <button id="save">儲存</button>
+    <button id="map">地圖</button>
+    <button id="snd">設定</button>
+    <button id="cancel">取消</button>
+    <button id="skip">繼續</button>
+  </div>
+
+<video id="movie" playsinline preload="none"></video>
+<a id="testBackBtn" href="test.html" style="display:none;position:fixed;left:8px;top:30px;z-index:38;background:rgba(154,100,44,.92);color:#fff;border:1px solid #e0b060;border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700;text-decoration:none">🗺 戰場列表</a>
+<div id="soundHint" style="position:fixed;left:8px;bottom:8px;font-size:12px;opacity:.7;pointer-events:none">🔇 點擊畫面後開啟聲音</div>
+<div id="toast" style="display:none;position:fixed;left:50%;top:18%;transform:translateX(-50%);background:rgba(0,0,0,.8);border:1px solid rgba(255,255,255,.3);padding:10px 16px;border-radius:10px;font-size:15px;z-index:30;pointer-events:none"></div>
+<button id="update" style="display:none;position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:40;background:#8a5a2b;color:#fff;border:1px solid #c08040;border-radius:10px;padding:10px 16px;font-size:15px">有新版本，點擊重新載入</button>
+<div id="sndPanel" style="display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:35;background:rgba(20,20,20,.94);border:1px solid rgba(255,255,255,.3);border-radius:12px;padding:12px;display:none;flex-direction:column;gap:8px;min-width:200px">
+  <button id="sndBgm" class="tog"></button>
+  <button id="sndSfx" class="tog"></button>
+  <div style="font-size:12px;opacity:.75;line-height:1.4">關閉背景音樂後，可同時播放<br>手機上的其他音樂</div>
+  <button id="orient" class="tog"></button>
+  <button id="fit" class="tog"></button>
+  <button id="fontBtn" class="tog"></button>
+  <button id="full" class="tog">全螢幕</button>
+  <button id="testToolBtn" class="tog">🗺 戰場測試工具</button>
+  <button id="installBtn" class="tog">📲 安裝至主畫面</button>
+  <button id="sndClose" class="tog">關閉</button>
+</div>
+<div id="slots" style="display:none"><div class="slotBox">
+  <div id="slotTitle" style="font-size:16px;font-weight:700;margin-bottom:4px"></div>
+  <div id="slotList"></div>
+  <div id="slotExtra"></div>
+</div></div>
+<div id="status">載入中…</div>
+</div>
+<script src="install.js"></script>
+<script src="ekd5.js"></script>
+</body>
+</html>

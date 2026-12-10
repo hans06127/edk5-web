@@ -38,5 +38,5 @@
 - 地形名稱：在 EKD5.EXE 檔案 offset 0x88dcc 找到 30 個 4-byte 對齊的 NUL 結尾 Big5 字串。前四個為平原、草原、樹林、荒地；尾端為火、船、祭壇、地下。對本套 EXE 的 30 個項目驗證通過。
 - 擷取：重新編譯 ekd5-cli 並執行 extract ../edk5 data，輸出 309 個資料項。JOBS.TXT 有 53 個名稱、TERRAIN.TXT 有 30 個名稱；兩檔均沒有 Unicode replacement 字元。原始資料包不變。
 - 介面：Rust 文字繪製入口新增引擎韓文到繁中對照，涵蓋常見選單、屬性與操作提示；原版劇情繁中原樣通過。瀏覽器出陣畫面實見選擇武將、武將資訊、武力、智力、統率、敏捷及兵種輕騎兵。
-- 驗證：cargo test -p ekd5 通過 9／9；WASM release build 與 ekd5-cli release build 通過；重新擷取後的出陣畫面經瀏覽器核對。修正保存在 traditional-chinese.patch；GitHub 倉庫以固定上游 submodule 加修正檔保存，原版遊戲檔與產物不推送，也沒有部署。
+- 驗證：cargo test -p ekd5 通過 9／9；WASM release build 與 ekd5-cli release build 通過；重新擷取後的出陣畫面經瀏覽器核對。修正保存在 traditional-chinese.patch；GitHub 倉庫直接保存完整引擎原始碼及繁中修改，原版遊戲檔與產物不推送，也沒有部署。
 - 未解：尚有未走到的系統提示可能保留韓文；TUTOR.TXT 仍有亂碼，需另查 EXE 表位置；缺原版點陣字型，CLI 圖片不能依靠瀏覽器字型後援。尚未驗證完整戰役。

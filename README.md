@@ -1,6 +1,6 @@
 # ekd5-remake 原版遊戲本機試跑
 
-此專案在 `edk5/` 保存使用者提供的原始遊戲檔；上游引擎以 Git submodule 固定在 `upstream/`。原始遊戲檔、本機建置與截圖不提交。這次只測 `edk5/`，沒有測相鄰的 2010 MOD。繁中修改收在 `traditional-chinese.patch`，沒有修改或推送上游倉庫。
+此專案在 `edk5/` 保存使用者提供的原始遊戲檔；上游引擎完整原始碼放在 `upstream/`，以 recognitionor/ekd5-remake 的 e28f7a5 版本為基礎，已直接納入本專案的繁中修改。原始遊戲檔、本機建置與截圖不提交。這次只測 `edk5/`，沒有測相鄰的 2010 MOD。`traditional-chinese.patch` 保留為相對於上游版本的差異紀錄；執行這個倉庫時不需另外套用。沒有修改或推送上游倉庫。
 
 ## 目前結果
 
@@ -25,7 +25,7 @@ python3 -m http.server --bind 127.0.0.1 --directory web 8080
 
 這套 edk5/ 的劇本本身已有繁體中文，編碼是 Big5。R_00.EEX 可讀出「亂世之奸雄，治世之能臣。」與開場台詞；之前空白的主要原因是上游引擎按 EUC-KR 解碼、且來源缺原版點陣字型。這次在獨立本機副本將資料文字改用 Big5 解碼，缺字型時讓瀏覽器 Canvas 顯示 Unicode 文字，並將主要網頁控制改為繁中。瀏覽器已實見「士兵01／隊長，咱們得快點！」。
 
-本機修改保存在 upstream/ 的工作樹；版本庫以固定上游 submodule 加上 [可重套用修正](traditional-chinese.patch) 保存。沒有改動 edk5/ 原始遊戲檔。重新整理 http://localhost:8080/ 後選「從頭開始」可查看。若預覽服務已停止，照上節命令重開即可。
+修改已直接納入 upstream/ 原始碼；另有相對於上游版本的 [差異修正檔](traditional-chinese.patch) 供核對。沒有改動 edk5/ 原始遊戲檔。重新整理 http://localhost:8080/ 後選「從頭開始」可查看。若預覽服務已停止，照上節命令重開即可。
 
 目前是繁中試驗，遊戲系統常用選單／提示與兵種、地形名稱已有繁中顯示；仍可能有未涵蓋的韓文提示。TUTOR.TXT 尚未找到正確來源位置；缺原版點陣字型時只有瀏覽器高解析文字可顯示，CLI 截圖仍可能空白。這次沒有使用 2010 MOD 的劇本或素材。
 
@@ -38,13 +38,11 @@ Rust 引擎自帶的常用韓文欄位與提示，在繪製文字時轉為繁中
 
 ## 從 GitHub 重建
 
-先以 Git 的 submodule 選項取得本專案和固定的上游引擎；在 Ubuntu WSL 終端機執行下列命令。若用 Windows Git clone，請先確保 shell 腳本維持 LF 換行。
+本倉庫已直接包含 Rust／WASM 引擎與繁中修改。建議在 Ubuntu WSL 用 LF 換行取得程式：
 
 ```sh
-git -c core.autocrlf=false clone --recurse-submodules https://github.com/hans06127/edk5-web.git
+git -c core.autocrlf=false clone https://github.com/hans06127/edk5-web.git
 cd edk5-web
-git -C upstream apply --check ../traditional-chinese.patch
-git -C upstream apply ../traditional-chinese.patch
 ```
 
 將自己持有的原版遊戲檔放進專案根目錄的 edk5/，再執行：
@@ -55,4 +53,4 @@ EKD5_AUTO_INSTALL=1 ./scripts/setup.sh --from-disk ../edk5
 python3 -m http.server --bind 127.0.0.1 --directory web 8080
 ```
 
-開啟 http://localhost:8080/。edk5/、擷取出的 data/ 與建置產物不在 GitHub；重新 clone 後必須自行提供遊戲檔。RUN_REPORT.md 的截圖連結指向本機忽略的 artifacts/，GitHub 上不附截圖。
+開啟 http://localhost:8080/。原版遊戲檔、擷取出的 data/ 與建置產物不在 GitHub；重新 clone 後必須自行提供遊戲檔。RUN_REPORT.md 的截圖連結指向本機忽略的 artifacts/，GitHub 上不附截圖。
