@@ -3,7 +3,7 @@
 /data/
 /orig/
 /orig-cd/
-/web/data/
+/web/data
 /target/
 *.WAV
 *.wav

@@ -19,7 +19,7 @@ python3 -m http.server --bind 127.0.0.1 --directory web 8080
 
 然後開啟 <http://localhost:8080/>。這台電腦若服務仍在執行，可直接開啟；若連線中斷，再執行上面的命令。停止時在啟動服務的終端機按 `Ctrl+C`。本機預覽會提供原始遊戲資料，只綁定 `127.0.0.1`。
 
-`upstream` 是固定版本 checkout。Windows Git 曾將其 shell 腳本寫成 CRLF，已將 `setup.sh`、`dev.sh`、`build-web.sh` 改為 LF，並將 `web/data` 還原為指向 `../data` 的符號連結。後續若重新 checkout 或改用 Windows Git，須再核對這兩項。
+`upstream` 是固定版本 checkout。Windows Git 曾將其 shell 腳本寫成 CRLF，已將 `setup.sh`、`dev.sh`、`build-web.sh` 改為 LF，`web/data` 是指向 `../data` 的本機連結：Linux 的 `build-web.sh` 可建立符號連結，Windows 可建立目錄連結。此連結與擷取後的 `data/` 均由 Git 忽略；重新 checkout 後須核對連結與 shell 腳本換行。
 
 ## 繁體中文試驗（2026-12-10）
 
