@@ -9,3 +9,5 @@
 *.json text eol=lf
 *.webmanifest text eol=lf
 *.patch text eol=lf
+upstream/web/data/** -text -diff
+upstream/web/ekd5_web.wasm -text -diff

@@ -3,14 +3,13 @@
 /data/
 /orig/
 /orig-cd/
-/web/data
 /target/
 *.WAV
 *.wav
 *.png
 .DS_Store
 __pycache__/
-/web/ekd5_web.wasm
 /deploy/
 /LOCAL.md
 /.env.local
+!/web/data/**

@@ -1,6 +1,6 @@
 # ekd5-remake 原版遊戲本機試跑
 
-此專案在 `edk5/` 保存使用者提供的原始遊戲檔；上游引擎完整原始碼放在 `upstream/`，以 recognitionor/ekd5-remake 的 e28f7a5 版本為基礎，已直接納入本專案的繁中修改。原始遊戲檔納入本 Repo 的 Git 版本；本機建置與截圖不提交。這次只測 `edk5/`，沒有測相鄰的 2010 MOD。`traditional-chinese.patch` 保留為相對於上游版本的差異紀錄；執行這個倉庫時不需另外套用。沒有修改或推送上游倉庫。
+此專案在 `edk5/` 保存使用者提供的原始遊戲檔；上游引擎完整原始碼放在 `upstream/`，以 recognitionor/ekd5-remake 的 e28f7a5 版本為基礎，已直接納入本專案的繁中修改。原始遊戲檔、網頁用擷取資料與 WASM 納入本 Repo 的 Git 版本；其他本機建置與截圖不提交。這次只測 `edk5/`，沒有測相鄰的 2010 MOD。`traditional-chinese.patch` 保留為相對於上游版本的差異紀錄；執行這個倉庫時不需另外套用。沒有修改或推送上游倉庫。
 
 ## 目前結果
 
@@ -10,16 +10,16 @@
 
 ## 開啟本機預覽
 
-在 Ubuntu 終端機執行：
+在專案根目錄執行：
 
 ```sh
-cd /mnt/c/Users/hans0/Desktop/Code/ekd5-remake-compat/upstream
+cd upstream
 python3 -m http.server --bind 127.0.0.1 --directory web 8080
 ```
 
 然後開啟 <http://localhost:8080/>。這台電腦若服務仍在執行，可直接開啟；若連線中斷，再執行上面的命令。停止時在啟動服務的終端機按 `Ctrl+C`。本機預覽會提供原始遊戲資料，只綁定 `127.0.0.1`。
 
-`upstream` 是固定版本 checkout。Windows Git 曾將其 shell 腳本寫成 CRLF，已將 `setup.sh`、`dev.sh`、`build-web.sh` 改為 LF，`web/data` 是指向 `../data` 的本機連結：Linux 的 `build-web.sh` 可建立符號連結，Windows 可建立目錄連結。此連結與擷取後的 `data/` 均由 Git 忽略；重新 checkout 後須核對連結與 shell 腳本換行。
+`upstream` 是固定版本 checkout。Windows Git 曾將其 shell 腳本寫成 CRLF，已將 `setup.sh`、`dev.sh`、`build-web.sh` 改為 LF，`web/data/` 現為 Git 追蹤的實際資料夾，`web/ekd5_web.wasm` 亦隨版本提供；clone 後不需建立連結或重編。`upstream/data/` 保留為重新擷取時的本機工作目錄。
 
 ## 繁體中文試驗（2026-12-10）
 
@@ -36,21 +36,14 @@ Rust 引擎自帶的常用韓文欄位與提示，在繪製文字時轉為繁中
 本套 EKD5.EXE 中找到 53 個兵種名稱及 30 個地形名稱，重新執行擷取後，瀏覽器出陣畫面已見「輕騎兵」。原始 EXE 未更動；位置、檢查與剩餘限制記在試跑報告。修正檔已更新為可重套用的 traditional-chinese.patch。
 
 
-## 從 GitHub 重建
+## 從 GitHub 取得與執行
 
-本倉庫已直接包含 Rust／WASM 引擎與繁中修改。建議在 Ubuntu WSL 用 LF 換行取得程式：
-
-```sh
-git -c core.autocrlf=false clone https://github.com/hans06127/edk5-web.git
-cd edk5-web
-```
-
-確認目前 checkout 含 `edk5/` 原始遊戲檔，再執行：
+本倉庫包含原始遊戲檔、已擷取的網頁資料、Rust／WASM 引擎與繁中修改。clone 後只需 Python 3 提供靜態檔案：
 
 ```sh
-cd upstream
-EKD5_AUTO_INSTALL=1 ./scripts/setup.sh --from-disk ../edk5
+git clone https://github.com/hans06127/edk5-web.git
+cd edk5-web/upstream
 python3 -m http.server --bind 127.0.0.1 --directory web 8080
 ```
 
-開啟 http://localhost:8080/。原版遊戲檔 `edk5/` 將隨包含它的提交一起取得；擷取出的 `data/` 與建置產物仍須於本機產生。RUN_REPORT.md 的截圖連結指向本機忽略的 artifacts/，GitHub 上不附截圖。
+Windows PowerShell 可將最後一行的 `python3` 改為 `py`。開啟 <http://localhost:8080/>；無須另外複製遊戲檔或執行 Rust 建置。`upstream/data/` 與 `target/` 是本機重新擷取／編譯時的工作目錄，仍不進 Git。RUN_REPORT.md 的截圖連結指向本機忽略的 `artifacts/`，GitHub 上不附截圖。
